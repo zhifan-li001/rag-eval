@@ -137,12 +137,13 @@ MAX_STEPS = 5  # 限制最大工具调用步数，避免无限循环
 # ══════════════════════════════════════════════════════════════
 # 4. 多步工具调用循环：执行工具并回灌结果，直到生成最终回答
 # ══════════════════════════════════════════════════════════════
-def run(client, question: str, verbose: bool = True) -> str:
+def run(client, question: str, verbose: bool = True) -> dict:
     messages = [
         {"role": "system", "content": SYSTEM_PROMPT},
         {"role": "user", "content": question},
     ]
     trace = []
+    calls = []  # 全程结构化轨迹，跨轮次累积
 
     for step in range(1, MAX_STEPS + 1):
         resp = client.chat.completions.create(
@@ -160,7 +161,8 @@ def run(client, question: str, verbose: bool = True) -> str:
             if verbose:
                 for line in trace:
                     print("  " + line)
-            return msg.content or ""
+            return {"answer": msg.content or "", "tool_calls": calls,
+                    "steps": step, "status": "ok"}
 
         # 分支二：模型要求调工具 → 执行，把结果塞回对话，继续下一轮
         messages.append(msg)
@@ -177,12 +179,14 @@ def run(client, question: str, verbose: bool = True) -> str:
             else:
                 result = f"未知工具 {name}"
             trace.append(f"第{step}步 调 {name}({json.dumps(args, ensure_ascii=False)}) → {result[:50]}…")
+            calls.append({"step": step, "name": name, "args": args, "result": result})
             messages.append({"role": "tool", "tool_call_id": tc.id, "content": result})
 
     if verbose:
         for line in trace:
             print("  " + line)
-    return f"超过 {MAX_STEPS} 步仍未给出答案，已停止（防止死循环）。"
+    # 超步退出：answer 留空不编造，status 让评测区分「答不出」与「答错」
+    return {"answer": "", "tool_calls": calls, "steps": MAX_STEPS, "status": "max_steps"}
 
 
 if __name__ == "__main__":
@@ -206,4 +210,5 @@ if __name__ == "__main__":
     for q in qs:
         print("=" * 70)
         print(f"问题：{q}")
-        print(f"回答：{run(c, q)}")
+        r = run(c, q)
+        print(f"回答：{r['answer']}  [{r['status']}] steps={r['steps']} calls={len(r['tool_calls'])}")
